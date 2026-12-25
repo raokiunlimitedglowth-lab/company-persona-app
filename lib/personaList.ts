@@ -3,6 +3,7 @@ export type PersonaListItem = {
   companyName: string;
   websiteUrl: string;
   contactMemo: string;
+  postingNote: string;
   summary: string;
   roles: string[];
   locations: string[];
@@ -45,6 +46,7 @@ export function downloadPersonasCsv(items: PersonaListItem[]): void {
     "企業名",
     "公式サイトURL",
     "窓口・社内メモ",
+    "媒体整形メモ",
     "主な募集職種",
     "主な勤務地・働き方",
     "企業概要",
@@ -56,6 +58,7 @@ export function downloadPersonasCsv(items: PersonaListItem[]): void {
     escapeCsv(item.companyName),
     escapeCsv(item.websiteUrl),
     escapeCsv(item.contactMemo),
+    escapeCsv(item.postingNote),
     escapeCsv(item.roles.join(" / ")),
     escapeCsv(item.locations.join(" / ")),
     escapeCsv(item.summary),

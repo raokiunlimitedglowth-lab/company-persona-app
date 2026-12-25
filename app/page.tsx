@@ -8,6 +8,8 @@ import {
   downloadPersonasCsv,
 } from "@/lib/personaList";
 
+type SourceItem = { uri: string; title?: string };
+
 type AnalysisResponse = {
   company: string;
   data: {
@@ -21,8 +23,33 @@ type AnalysisResponse = {
     };
     disclaimer: string;
   };
-  sources: { uri: string; title?: string }[];
+  sources: SourceItem[];
 };
+
+const PORTAL_DOMAINS = [
+  "mynavi.jp",
+  "rikunabi.com",
+  "doda.jp",
+  "en-japan.com",
+  "indeed.com",
+  "wantedly.com",
+  "openwork.jp",
+  "転職会議",
+  "linkedin.com",
+];
+
+function pickOfficialUrl(sources: SourceItem[] | undefined): string {
+  if (!sources || sources.length === 0) return "";
+  const valid = sources.filter((s) => /^https?:\/\//i.test(s.uri));
+  if (valid.length === 0) return "";
+
+  const nonPortal = valid.find((s) => {
+    const target = `${s.uri} ${s.title ?? ""}`.toLowerCase();
+    return !PORTAL_DOMAINS.some((domain) => target.includes(domain));
+  });
+
+  return (nonPortal ?? valid[0]).uri;
+}
 
 function buildPersonaSummary(data: AnalysisResponse["data"]): string {
   const bg = data.persona.background.slice(0, 2).join("、");
@@ -43,6 +70,9 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalysisResponse | null>(null);
 
+  const [postingText, setPostingText] = useState("");
+  const [formatting, setFormatting] = useState(false);
+
   const [list, setList] = useState<PersonaListItem[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -50,13 +80,20 @@ export default function HomePage() {
     setList(loadPersonaList());
   }, []);
 
-  function upsertToList(json: AnalysisResponse) {
+  function upsertToList(params: {
+    companyName: string;
+    websiteUrl?: string;
+    contactMemo?: string;
+    postingNote?: string;
+    summary?: string;
+    roles?: string[];
+    locations?: string[];
+    personaSummary?: string;
+  }) {
     const nowLabel = new Date().toLocaleString("ja-JP");
-    const defaultUrl = json.sources?.[0]?.uri ?? "";
-    const personaSummary = buildPersonaSummary(json.data);
 
     setList((prev) => {
-      const normalized = json.company.trim().toLowerCase();
+      const normalized = params.companyName.trim().toLowerCase();
       const existingIndex = prev.findIndex(
         (item) => item.companyName.trim().toLowerCase() === normalized
       );
@@ -66,36 +103,42 @@ export default function HomePage() {
         const existing = prev[existingIndex];
         const updated: PersonaListItem = {
           ...existing,
-          companyName: json.company,
-          websiteUrl: existing.websiteUrl || defaultUrl,
-          summary: json.data.summary,
-          roles: json.data.roles,
-          locations: json.data.locations,
-          personaSummary,
+          companyName: params.companyName.trim() || existing.companyName,
+          websiteUrl: params.websiteUrl || existing.websiteUrl,
+          contactMemo: params.contactMemo || existing.contactMemo,
+          postingNote: params.postingNote || existing.postingNote,
+          summary: params.summary || existing.summary,
+          roles:
+            params.roles && params.roles.length > 0
+              ? params.roles
+              : existing.roles,
+          locations:
+            params.locations && params.locations.length > 0
+              ? params.locations
+              : existing.locations,
+          personaSummary: params.personaSummary || existing.personaSummary,
           createdAt: nowLabel,
         };
-        next = [
-          updated,
-          ...prev.filter((_, idx) => idx !== existingIndex),
-        ];
-        setStatusMessage(`「${json.company}」をリストで更新しました。`);
+        next = [updated, ...prev.filter((_, idx) => idx !== existingIndex)];
+        setStatusMessage(`「${updated.companyName}」をリストで更新しました。`);
       } else {
         const newItem: PersonaListItem = {
           id:
             typeof crypto !== "undefined" && "randomUUID" in crypto
               ? crypto.randomUUID()
               : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          companyName: json.company,
-          websiteUrl: defaultUrl,
-          contactMemo: "",
-          summary: json.data.summary,
-          roles: json.data.roles,
-          locations: json.data.locations,
-          personaSummary,
+          companyName: params.companyName.trim(),
+          websiteUrl: params.websiteUrl ?? "",
+          contactMemo: params.contactMemo ?? "",
+          postingNote: params.postingNote ?? "",
+          summary: params.summary ?? "",
+          roles: params.roles ?? [],
+          locations: params.locations ?? [],
+          personaSummary: params.personaSummary ?? "",
           createdAt: nowLabel,
         };
         next = [newItem, ...prev];
-        setStatusMessage(`「${json.company}」をリストに追加しました。`);
+        setStatusMessage(`「${newItem.companyName}」をリストに追加しました。`);
       }
 
       savePersonaList(next);
@@ -105,7 +148,7 @@ export default function HomePage() {
 
   function handleItemChange(
     id: string,
-    field: "websiteUrl" | "contactMemo",
+    field: "websiteUrl" | "contactMemo" | "postingNote",
     value: string
   ) {
     setList((prev) => {
@@ -152,7 +195,15 @@ export default function HomePage() {
         setResult(null);
       } else {
         setResult(json);
-        upsertToList(json);
+        const pickedUrl = pickOfficialUrl(json.sources);
+        upsertToList({
+          companyName: json.company,
+          websiteUrl: pickedUrl,
+          summary: json.data.summary,
+          roles: json.data.roles,
+          locations: json.data.locations,
+          personaSummary: buildPersonaSummary(json.data),
+        });
       }
     } catch {
       setError("通信エラーが発生しました。");
@@ -161,11 +212,64 @@ export default function HomePage() {
     }
   }
 
+  async function handleFormatPosting(e: FormEvent) {
+    e.preventDefault();
+    if (!postingText.trim()) return;
+
+    setFormatting(true);
+    setError(null);
+    setStatusMessage(null);
+
+    try {
+      const res = await fetch("/api/format-posting", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          company: company.trim() || result?.company || "",
+          text: postingText.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.error ?? "整形に失敗しました。");
+        return;
+      }
+
+      const targetName = (json.companyName || company || "名称未設定").trim();
+      const noteParts = [
+        json.summary ? `概要:${json.summary}` : "",
+        Array.isArray(json.roles) && json.roles.length > 0
+          ? `職種:${json.roles.join(" / ")}`
+          : "",
+        Array.isArray(json.locations) && json.locations.length > 0
+          ? `勤務地:${json.locations.join(" / ")}`
+          : "",
+      ].filter(Boolean);
+
+      upsertToList({
+        companyName: targetName,
+        websiteUrl: json.websiteUrl || "",
+        contactMemo: json.contactMemo || "",
+        postingNote: noteParts.join(" | "),
+        summary: json.summary || "",
+        roles: json.roles || [],
+        locations: json.locations || [],
+      });
+      setPostingText("");
+    } catch {
+      setError("整形中に通信エラーが発生しました。");
+    } finally {
+      setFormatting(false);
+    }
+  }
+
+  const officialCandidate = result ? pickOfficialUrl(result.sources) : "";
+
   return (
     <main className="mx-auto max-w-5xl px-4 py-10">
       <h1 className="text-2xl font-bold">企業リサーチ & 選考ペルソナ分析</h1>
       <p className="mt-1 text-sm text-slate-600">
-        企業名を入力すると、募集職種・勤務地・選考通過者の傾向をまとめ、リスト保存とCSV出力ができます。
+        企業名での分析・公式HP候補の抽出・媒体メモの整形・CSV出力に対応しています。
       </p>
 
       <form onSubmit={handleSubmit} className="mt-6 flex gap-2">
@@ -185,6 +289,40 @@ export default function HomePage() {
         </button>
       </form>
 
+      <form
+        onSubmit={handleFormatPosting}
+        className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label
+            htmlFor="posting-textarea"
+            className="text-xs font-semibold text-slate-700"
+          >
+            求人票・媒体メモの貼り付け整形（コピペ用・公開情報のみ）
+          </label>
+          <span className="text-[11px] text-slate-500">
+            ※ 個人名や直通連絡先は貼らないでください
+          </span>
+        </div>
+        <textarea
+          id="posting-textarea"
+          rows={3}
+          value={postingText}
+          onChange={(e) => setPostingText(e.target.value)}
+          placeholder="求人媒体や社内メモからコピーした文章を貼り付けると、職種・勤務地・窓口メモを整理してリストに反映します。"
+          className="mt-2 w-full rounded-lg border border-slate-300 bg-white p-3 text-xs outline-none focus:border-blue-600"
+        />
+        <div className="mt-2 flex justify-end">
+          <button
+            type="submit"
+            disabled={formatting || !postingText.trim()}
+            className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-40"
+          >
+            {formatting ? "整形中..." : "整形してリストへ反映"}
+          </button>
+        </div>
+      </form>
+
       {statusMessage && (
         <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
           {statusMessage}
@@ -202,6 +340,19 @@ export default function HomePage() {
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <h2 className="text-xl font-bold">{result.company}</h2>
             <p className="mt-1 text-sm text-slate-600">{result.data.summary}</p>
+            {officialCandidate && (
+              <p className="mt-2 text-xs text-slate-700">
+                公式HP候補（要確認）：{" "}
+                <a
+                  href={officialCandidate}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-blue-600 underline"
+                >
+                  {officialCandidate}
+                </a>
+              </p>
+            )}
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
@@ -297,11 +448,9 @@ export default function HomePage() {
       <section className="mt-12 rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold">
-              保存リスト（{list.length}社）
-            </h2>
+            <h2 className="text-lg font-bold">保存リスト（{list.length}社）</h2>
             <p className="text-xs text-slate-500">
-              お使いのブラウザに自動保存されます。HP URL や窓口メモはその場で編集できます。
+              お使いのブラウザに自動保存されます。HP URL・窓口メモ・媒体整形メモはその場で編集できます。
             </p>
           </div>
           <div className="flex gap-2">
@@ -326,16 +475,17 @@ export default function HomePage() {
 
         {list.length === 0 ? (
           <p className="mt-6 text-center text-sm text-slate-500">
-            まだリストがありません。上のフォームから企業を分析すると自動で追加されます。
+            まだリストがありません。上のフォームから企業を分析するか、媒体メモを整形すると追加されます。
           </p>
         ) : (
           <div className="mt-5 overflow-x-auto">
-            <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[880px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
                   <th className="p-2.5 font-semibold">企業名</th>
-                  <th className="p-2.5 font-semibold">HP URL</th>
+                  <th className="p-2.5 font-semibold">公式HP URL</th>
                   <th className="p-2.5 font-semibold">窓口・社内メモ</th>
+                  <th className="p-2.5 font-semibold">媒体整形メモ</th>
                   <th className="p-2.5 font-semibold">ペルソナ要約</th>
                   <th className="p-2.5 font-semibold">日時</th>
                   <th className="p-2.5 font-semibold">操作</th>
@@ -355,7 +505,7 @@ export default function HomePage() {
                           handleItemChange(item.id, "websiteUrl", e.target.value)
                         }
                         placeholder="https://..."
-                        className="w-48 rounded border border-slate-300 px-2 py-1 text-xs"
+                        className="w-44 rounded border border-slate-300 px-2 py-1 text-xs"
                       />
                       {item.websiteUrl && (
                         <div className="mt-1">
@@ -377,8 +527,19 @@ export default function HomePage() {
                         onChange={(e) =>
                           handleItemChange(item.id, "contactMemo", e.target.value)
                         }
-                        placeholder="例：採用窓口 / 広報担当"
-                        className="w-44 rounded border border-slate-300 px-2 py-1 text-xs"
+                        placeholder="例：採用窓口 / 広報部"
+                        className="w-40 rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                    </td>
+                    <td className="p-2.5">
+                      <input
+                        type="text"
+                        value={item.postingNote}
+                        onChange={(e) =>
+                          handleItemChange(item.id, "postingNote", e.target.value)
+                        }
+                        placeholder="職種・勤務地メモ"
+                        className="w-48 rounded border border-slate-300 px-2 py-1 text-xs"
                       />
                     </td>
                     <td className="p-2.5 text-slate-600">
