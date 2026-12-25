@@ -1,6 +1,12 @@
 "use client";
 
-import { useState, FormEvent } from "react";
+import { useState, useEffect, FormEvent } from "react";
+import {
+  PersonaListItem,
+  loadPersonaList,
+  savePersonaList,
+  downloadPersonasCsv,
+} from "@/lib/personaList";
 
 type AnalysisResponse = {
   company: string;
@@ -18,11 +24,113 @@ type AnalysisResponse = {
   sources: { uri: string; title?: string }[];
 };
 
+function buildPersonaSummary(data: AnalysisResponse["data"]): string {
+  const bg = data.persona.background.slice(0, 2).join("、");
+  const traits = data.persona.traits.slice(0, 2).join("、");
+  const tips = data.persona.interviewTips.slice(0, 2).join("、");
+  return [
+    bg ? `経験:${bg}` : "",
+    traits ? `重視:${traits}` : "",
+    tips ? `面接:${tips}` : "",
+  ]
+    .filter(Boolean)
+    .join(" / ");
+}
+
 export default function HomePage() {
   const [company, setCompany] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalysisResponse | null>(null);
+
+  const [list, setList] = useState<PersonaListItem[]>([]);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setList(loadPersonaList());
+  }, []);
+
+  function upsertToList(json: AnalysisResponse) {
+    const nowLabel = new Date().toLocaleString("ja-JP");
+    const defaultUrl = json.sources?.[0]?.uri ?? "";
+    const personaSummary = buildPersonaSummary(json.data);
+
+    setList((prev) => {
+      const normalized = json.company.trim().toLowerCase();
+      const existingIndex = prev.findIndex(
+        (item) => item.companyName.trim().toLowerCase() === normalized
+      );
+
+      let next: PersonaListItem[];
+      if (existingIndex >= 0) {
+        const existing = prev[existingIndex];
+        const updated: PersonaListItem = {
+          ...existing,
+          companyName: json.company,
+          websiteUrl: existing.websiteUrl || defaultUrl,
+          summary: json.data.summary,
+          roles: json.data.roles,
+          locations: json.data.locations,
+          personaSummary,
+          createdAt: nowLabel,
+        };
+        next = [
+          updated,
+          ...prev.filter((_, idx) => idx !== existingIndex),
+        ];
+        setStatusMessage(`「${json.company}」をリストで更新しました。`);
+      } else {
+        const newItem: PersonaListItem = {
+          id:
+            typeof crypto !== "undefined" && "randomUUID" in crypto
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          companyName: json.company,
+          websiteUrl: defaultUrl,
+          contactMemo: "",
+          summary: json.data.summary,
+          roles: json.data.roles,
+          locations: json.data.locations,
+          personaSummary,
+          createdAt: nowLabel,
+        };
+        next = [newItem, ...prev];
+        setStatusMessage(`「${json.company}」をリストに追加しました。`);
+      }
+
+      savePersonaList(next);
+      return next;
+    });
+  }
+
+  function handleItemChange(
+    id: string,
+    field: "websiteUrl" | "contactMemo",
+    value: string
+  ) {
+    setList((prev) => {
+      const next = prev.map((item) =>
+        item.id === id ? { ...item, [field]: value } : item
+      );
+      savePersonaList(next);
+      return next;
+    });
+  }
+
+  function handleDeleteItem(id: string) {
+    setList((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      savePersonaList(next);
+      return next;
+    });
+  }
+
+  function handleClearAll() {
+    if (!window.confirm("保存されているリストをすべて削除しますか？")) return;
+    setList([]);
+    savePersonaList([]);
+    setStatusMessage("リストをすべて削除しました。");
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -30,6 +138,7 @@ export default function HomePage() {
 
     setLoading(true);
     setError(null);
+    setStatusMessage(null);
 
     try {
       const res = await fetch("/api/analyze", {
@@ -37,12 +146,13 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ company: company.trim() }),
       });
-      const json = await res.json();
+      const json: AnalysisResponse & { error?: string } = await res.json();
       if (!res.ok) {
         setError(json.error ?? "取得に失敗しました。");
         setResult(null);
       } else {
         setResult(json);
+        upsertToList(json);
       }
     } catch {
       setError("通信エラーが発生しました。");
@@ -52,10 +162,10 @@ export default function HomePage() {
   }
 
   return (
-    <main className="mx-auto max-w-4xl px-4 py-10">
+    <main className="mx-auto max-w-5xl px-4 py-10">
       <h1 className="text-2xl font-bold">企業リサーチ & 選考ペルソナ分析</h1>
       <p className="mt-1 text-sm text-slate-600">
-        企業名を入力すると、募集職種・勤務地・選考通過者の傾向をまとめます。
+        企業名を入力すると、募集職種・勤務地・選考通過者の傾向をまとめ、リスト保存とCSV出力ができます。
       </p>
 
       <form onSubmit={handleSubmit} className="mt-6 flex gap-2">
@@ -74,6 +184,12 @@ export default function HomePage() {
           {loading ? "分析中..." : "分析する"}
         </button>
       </form>
+
+      {statusMessage && (
+        <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+          {statusMessage}
+        </p>
+      )}
 
       {error && (
         <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
@@ -160,7 +276,12 @@ export default function HomePage() {
               <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-blue-700">
                 {result.sources.map((s) => (
                   <li key={s.uri}>
-                    <a href={s.uri} target="_blank" rel="noreferrer" className="underline">
+                    <a
+                      href={s.uri}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline"
+                    >
                       {s.title || s.uri}
                     </a>
                   </li>
@@ -172,6 +293,116 @@ export default function HomePage() {
           <p className="text-xs text-slate-500">{result.data.disclaimer}</p>
         </section>
       )}
+
+      <section className="mt-12 rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold">
+              保存リスト（{list.length}社）
+            </h2>
+            <p className="text-xs text-slate-500">
+              お使いのブラウザに自動保存されます。HP URL や窓口メモはその場で編集できます。
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => downloadPersonasCsv(list)}
+              disabled={list.length === 0}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+            >
+              CSVダウンロード
+            </button>
+            <button
+              type="button"
+              onClick={handleClearAll}
+              disabled={list.length === 0}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              全消去
+            </button>
+          </div>
+        </div>
+
+        {list.length === 0 ? (
+          <p className="mt-6 text-center text-sm text-slate-500">
+            まだリストがありません。上のフォームから企業を分析すると自動で追加されます。
+          </p>
+        ) : (
+          <div className="mt-5 overflow-x-auto">
+            <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
+                  <th className="p-2.5 font-semibold">企業名</th>
+                  <th className="p-2.5 font-semibold">HP URL</th>
+                  <th className="p-2.5 font-semibold">窓口・社内メモ</th>
+                  <th className="p-2.5 font-semibold">ペルソナ要約</th>
+                  <th className="p-2.5 font-semibold">日時</th>
+                  <th className="p-2.5 font-semibold">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {list.map((item) => (
+                  <tr key={item.id} className="align-top">
+                    <td className="p-2.5 font-semibold text-slate-900">
+                      {item.companyName}
+                    </td>
+                    <td className="p-2.5">
+                      <input
+                        type="url"
+                        value={item.websiteUrl}
+                        onChange={(e) =>
+                          handleItemChange(item.id, "websiteUrl", e.target.value)
+                        }
+                        placeholder="https://..."
+                        className="w-48 rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                      {item.websiteUrl && (
+                        <div className="mt-1">
+                          <a
+                            href={item.websiteUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] text-blue-600 underline"
+                          >
+                            開く
+                          </a>
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-2.5">
+                      <input
+                        type="text"
+                        value={item.contactMemo}
+                        onChange={(e) =>
+                          handleItemChange(item.id, "contactMemo", e.target.value)
+                        }
+                        placeholder="例：採用窓口 / 広報担当"
+                        className="w-44 rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                    </td>
+                    <td className="p-2.5 text-slate-600">
+                      {item.personaSummary || item.summary}
+                    </td>
+                    <td className="whitespace-nowrap p-2.5 text-slate-500">
+                      {item.createdAt}
+                    </td>
+                    <td className="p-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteItem(item.id)}
+                        className="rounded border border-red-200 px-2 py-1 text-red-600 hover:bg-red-50"
+                      >
+                        削除
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </main>
   );
 }
