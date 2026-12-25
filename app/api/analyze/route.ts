@@ -117,11 +117,12 @@ JSONのみを返し、コードブロック（\`\`\`）は付けないでくだ�
     };
 
     return NextResponse.json({ company, websiteUrl, data, sources });
-  } catch (err) {
+} catch (err) {
     console.error("Analyze error:", err);
+    const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json(
-      { error: "サーバー側でエラーが発生しました。" },
+      { error: `サーバー側でエラーが発生しました: ${message}` },
       { status: 500 }
     );
-  }
 }
+
